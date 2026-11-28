@@ -8,6 +8,7 @@ import (
 	"github.com/hdt3213/godis/redis/protocol"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (db *DB) getAsSet(key string) (*HashSet.Set, protocol.ErrorReply) {
@@ -75,6 +76,33 @@ func execSIsMember(db *DB, args [][]byte) redis.Reply {
 		return protocol.MakeIntReply(1)
 	}
 	return protocol.MakeIntReply(0)
+}
+
+func execSMIsMember(db *DB, args [][]byte) redis.Reply {
+	key := string(args[0])
+	members := args[1:]
+	var set *HashSet.Set
+
+	// Treat expired keys as absent under the read lock. The expiry task removes them.
+	raw, exists := db.data.GetWithLock(key)
+	expiration, hasTTL := db.ttlMap.Get(key)
+	if exists && !(hasTTL && time.Now().After(expiration.(time.Time))) {
+		var ok bool
+		set, ok = raw.(*database.DataEntity).Data.(*HashSet.Set)
+		if !ok {
+			return &protocol.WrongTypeErrReply{}
+		}
+	}
+
+	replies := make([]redis.Reply, len(members))
+	for i, member := range members {
+		var present int64
+		if set != nil && set.Has(string(member)) {
+			present = 1
+		}
+		replies[i] = protocol.MakeIntReply(present)
+	}
+	return protocol.MakeMultiRawReply(replies)
 }
 
 // execSRem removes a member from set
@@ -406,6 +434,8 @@ func init() {
 	registerCommand("SAdd", execSAdd, writeFirstKey, undoSetChange, -3, flagWrite).
 		attachCommandExtra([]string{redisFlagWrite, redisFlagDenyOOM, redisFlagFast}, 1, 1, 1)
 	registerCommand("SIsMember", execSIsMember, readFirstKey, nil, 3, flagReadOnly).
+		attachCommandExtra([]string{redisFlagReadonly, redisFlagFast}, 1, 1, 1)
+	registerCommand("SMIsMember", execSMIsMember, readFirstKey, nil, -3, flagReadOnly).
 		attachCommandExtra([]string{redisFlagReadonly, redisFlagFast}, 1, 1, 1)
 	registerCommand("SRem", execSRem, writeFirstKey, undoSetChange, -3, flagWrite).
 		attachCommandExtra([]string{redisFlagWrite, redisFlagFast}, 1, 1, 1)
