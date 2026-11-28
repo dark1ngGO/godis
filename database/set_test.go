@@ -2,11 +2,13 @@ package database
 
 import (
 	"github.com/hdt3213/godis/lib/utils"
+	"github.com/hdt3213/godis/redis/connection"
 	"github.com/hdt3213/godis/redis/protocol"
 	"github.com/hdt3213/godis/redis/protocol/asserts"
 	"math/rand"
 	"strconv"
 	"testing"
+	"time"
 )
 
 // basic add get and remove
@@ -42,6 +44,53 @@ func TestSAdd(t *testing.T) {
 	if len(multiBulk.Args) != size {
 		t.Errorf("expected %d elements, actually %d", size, len(multiBulk.Args))
 		return
+	}
+}
+
+func TestSMIsMember(t *testing.T) {
+	db := makeTestDB()
+	asserts.AssertIntReply(t, db.Exec(nil, utils.ToCmdLine("sadd", "set", "a", "b")), 2)
+	asserts.AssertStatusReply(t, db.Exec(nil, utils.ToCmdLine("set", "string", "a")), "OK")
+	db.ttlMap.Put("string", time.Now().Add(-time.Second))
+
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"order and duplicates", []string{"set", "b", "missing", "a", "b", "missing"}, "*5\r\n:1\r\n:0\r\n:1\r\n:1\r\n:0\r\n"},
+		{"single member", []string{"set", "a"}, "*1\r\n:1\r\n"},
+		{"missing key", []string{"absent", "a", "b"}, "*2\r\n:0\r\n:0\r\n"},
+		{"expired key", []string{"string", "a"}, "*1\r\n:0\r\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reply := db.Exec(nil, utils.ToCmdLine(append([]string{"smismember"}, tt.args...)...))
+			if got := string(reply.ToBytes()); got != tt.want {
+				t.Fatalf("expected %q, got %q", tt.want, got)
+			}
+		})
+	}
+	if _, exists := db.data.Get("string"); !exists {
+		t.Fatal("read command removed the expired key")
+	}
+}
+
+func TestSMIsMemberErrors(t *testing.T) {
+	db := makeTestDB()
+	asserts.AssertStatusReply(t, db.Exec(nil, utils.ToCmdLine("set", "string", "a")), "OK")
+	asserts.AssertErrReply(t, db.Exec(nil, utils.ToCmdLine("smismember", "string", "a")), "WRONGTYPE Operation against a key holding the wrong kind of value")
+
+	const arityError = "ERR wrong number of arguments for 'smismember' command"
+	asserts.AssertErrReply(t, db.Exec(nil, utils.ToCmdLine("smismember")), arityError)
+	asserts.AssertErrReply(t, db.Exec(nil, utils.ToCmdLine("smismember", "string")), arityError)
+}
+
+func TestSMIsMemberCommandInfo(t *testing.T) {
+	reply := testServer.Exec(connection.NewFakeConn(), utils.ToCmdLine("command", "info", "smismember"))
+	const want = "*1\r\n*6\r\n$10\r\nsmismember\r\n:-3\r\n*2\r\n$8\r\nreadonly\r\n$4\r\nfast\r\n:1\r\n:1\r\n:1\r\n"
+	if got := string(reply.ToBytes()); got != want {
+		t.Fatalf("expected %q, got %q", want, got)
 	}
 }
 
